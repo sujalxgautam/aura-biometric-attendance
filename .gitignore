@@ -1,0 +1,23 @@
+# Virtual Environments
+Attend_venv/
+env/
+venv/
+.env
+
+# Python Caches & Compiled Bytes
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+
+# Local Operating Data Systems
+system_matrix.db
+attendance_ledger.csv
+badge_*.png
+find_table.py
+reset_system.py
+
+# System Logs & OS files
+*.log
+.DS_Store
