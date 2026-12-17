@@ -1,23 +1,39 @@
 # Virtual Environments
 Attend_venv/
-env/
+.venv/
 venv/
+env/
 .env
+*.env
 
-# Python Caches & Compiled Bytes
+# Python Caches & Compiled Files
 __pycache__/
-*.pyc
-*.pyo
-*.pyd
+*.py[cod]
+*$py.class
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
 
-# Local Operating Data Systems
+# Local Runtime Data & Generated Assets
 system_matrix.db
+system_matrix.db-journal
+*.sqlite3
 attendance_ledger.csv
 badge_*.png
+*.mp3
+*.wav
+
+# Local Utility Scripts (remove lines below if you want them tracked)
 find_table.py
 reset_system.py
 
-# System Logs & OS files
+# IDE & Editor Configs
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS & Logs
 *.log
 .DS_Store
+Thumbs.db

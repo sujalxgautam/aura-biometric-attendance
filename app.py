@@ -1,6 +1,5 @@
 import base64
 import os
-import sys
 import threading
 import requests
 
@@ -10,7 +9,7 @@ os.environ["QT_QPA_PLATFORM"] = "xcb"
 import cv2
 import customtkinter as ctk
 from detector import FaceProcessor
-from PIL import Image, ImageTk
+from PIL import Image
 from voice import VoiceOutput
 
 ctk.set_appearance_mode("Dark")
@@ -30,12 +29,14 @@ class PremiumClientTerminal(ctk.CTk):
         self.processor = FaceProcessor()
         self.server_url = "http://127.0.0.1:8000"
 
-        # Rate-limiting tracking variable for welcome messages
+        # Rate-limiting tracking variables for voice alerts
         self.last_spoken_user = None
-        
-        # Asynchronous non-blocking network control execution flags
+        self.last_alert_state = None
+
+        # Asynchronous non-blocking network control flag
         self.is_processing = False
-        self.identity_text = "IDENTITY // ACCESS LOCKED"
+        self.identity_text = "IDENTITY // AWAITING SCAN"
+        self.identity_color = "#7E8494"
 
         # Activate the standalone voice component
         try:
@@ -63,10 +64,22 @@ class PremiumClientTerminal(ctk.CTk):
             font=ctk.CTkFont(family="Inter", size=11, weight="bold"),
             text_color="#565D6D",
         )
-        self.brand_label.pack(anchor="w", pady=(10, 15))
+        self.brand_label.pack(anchor="w", pady=(10, 10))
 
         self.video_label = ctk.CTkLabel(self.left_frame, text="")
         self.video_label.pack(fill="both", expand=True)
+
+        # Live Identity / Liveness Status Banner
+        self.status_banner = ctk.CTkLabel(
+            self.left_frame,
+            text=self.identity_text,
+            font=ctk.CTkFont(family="Courier", size=13, weight="bold"),
+            text_color=self.identity_color,
+            fg_color="#16171E",
+            corner_radius=8,
+            height=36,
+        )
+        self.status_banner.pack(fill="x", pady=(10, 0))
 
         # ------------------ RIGHT CONTROL CONSOLE ------------------
         self.right_frame = ctk.CTkFrame(
@@ -175,7 +188,6 @@ class PremiumClientTerminal(ctk.CTk):
 
         self.current_cropped_face = None
 
-        # Kick off loops for video display frames and network database logs
         self.update_frame()
         self.update_logstream()
         self.protocol("WM_DELETE_WINDOW", self.cleanup)
@@ -229,44 +241,61 @@ class PremiumClientTerminal(ctk.CTk):
                     self.name_entry.delete(0, "end")
                     self.processor.reset_liveness()
                 else:
-                    self.log_to_ui(f"ERR // {response.json().get('detail')}")
+                    detail = response.json().get("detail", "Registration failed.")
+                    self.log_to_ui(f"ERR // {detail}")
+                    if response.status_code == 403:
+                        self.trigger_voice_feedback("Spoof detected. Registration blocked.")
             except requests.exceptions.ConnectionError:
                 self.log_to_ui("NET // API gateway server offline.")
         else:
             self.log_to_ui("ERR // Sensor frame empty.")
 
     def network_worker(self, frame_to_send):
-        """Handles REST verification communication away from the main display loop thread."""
+        """Handles REST verification communication away from the main display loop."""
         try:
             b64_str = self.cv_matrix_to_b64(frame_to_send)
             payload = {"frame_b64": b64_str}
             response = requests.post(
-                f"{self.server_url}/api/v1/verify", json=payload, timeout=0.5
+                f"{self.server_url}/api/v1/verify", json=payload, timeout=0.8
             )
 
             if response.status_code == 200:
                 self.net_status_badge.configure(text="● ONLINE", text_color="#8BC34A")
                 res_data = response.json()
+                status = res_data.get("status", "unrecognized")
                 identity = res_data.get("name", "Unknown")
                 confidence = res_data.get("confidence", 0.0)
 
-                if identity != "Unknown":
-                    self.identity_text = f"USER MATCH // {identity.upper()} ({int(confidence * 100)}%)"
+                if status == "spoof_detected":
+                    self.identity_text = "ALERT // SPOOF DETECTED // ACCESS DENIED"
+                    self.identity_color = "#EF4444"
+                    self.last_spoken_user = None
+                    if self.last_alert_state != "spoof":
+                        self.log_to_ui("ALERT // Spoof attempt blocked!")
+                        self.trigger_voice_feedback("Spoof detected. Access denied.")
+                        self.last_alert_state = "spoof"
 
+                elif status == "authenticated" and identity != "Unknown":
+                    self.identity_text = f"USER MATCH // {identity.upper()} ({int(confidence * 100)}%)"
+                    self.identity_color = "#8BC34A"
+                    self.last_alert_state = "authenticated"
                     if res_data.get("logged_now"):
                         self.log_to_ui(f"PASS // Verified: {identity}")
-
                     if self.last_spoken_user != identity:
                         self.trigger_voice_feedback(f"Welcome, {identity}.")
                         self.last_spoken_user = identity
+
                 else:
-                    self.identity_text = "USER MATCH // PROFILE UNRESOLVED"
+                    self.identity_text = "IDENTITY // PROFILE UNRESOLVED"
+                    self.identity_color = "#7E8494"
                     self.last_spoken_user = None
+                    self.last_alert_state = None
+
         except requests.exceptions.RequestException:
             self.identity_text = "NET // GATEWAY SERVER DROPPED"
-            self.net_status_badge.configure(text="● OFFLINE", text_color="#5F5DE7")
+            self.identity_color = "#F59E0B"
+            self.net_status_badge.configure(text="● OFFLINE", text_color="#EF4444")
         finally:
-            # Drop processing lock to clear pipeline for the next thread instance
             self.is_processing = False
 
     def update_logstream(self):
@@ -276,21 +305,20 @@ class PremiumClientTerminal(ctk.CTk):
                 response = requests.get(f"{self.server_url}/api/v1/logs", timeout=0.5)
                 if response.status_code == 200:
                     logs = response.json().get("logs", [])
-                    
+
                     self.log_textbox.configure(state="normal")
                     self.log_textbox.delete("1.0", "end")
-                    
+
                     if not logs:
                         self.log_textbox.insert("end", "SYSTEM » Matrix empty.\nAwaiting verification...\n")
                     for log in logs:
                         self.log_textbox.insert("end", f"[{log['time']}] PUNCH » {log['name']}\n")
-                        
+
                     self.log_textbox.configure(state="disabled")
             except requests.exceptions.ConnectionError:
                 pass
 
         threading.Thread(target=fetch_worker, daemon=True).start()
-        # Query database transactions automatically every 3 seconds
         self.after(3000, self.update_logstream)
 
     def update_frame(self):
@@ -298,57 +326,32 @@ class PremiumClientTerminal(ctk.CTk):
         if ret:
             frame = cv2.flip(frame, 1)
 
-            # Keep the local processor active for registration snapshots
             try:
-                cropped_face, meta = self.processor.align_and_crop(frame)
+                cropped_face, _ = self.processor.align_and_crop(frame)
                 self.current_cropped_face = cropped_face
             except Exception:
-                meta = None
+                pass
 
-            # UNIVERSAL BYPASS FLUSH LAYER
-            # Automatically ships the raw camera viewport frame directly to the server brain
             if not self.is_processing:
                 self.is_processing = True
-                frame_snapshot = frame.copy()
-                
-                def async_sender(img):
-                    try:
-                        b64_str = self.cv_matrix_to_b64(img)
-                        payload = {"frame_b64": b64_str}
-                        response = requests.post(
-                            f"{self.server_url}/api/v1/verify", json=payload, timeout=0.8
-                        )
-                        if response.status_code == 200:
-                            self.net_status_badge.configure(text="● ONLINE", text_color="#8BC34A")
-                            res_data = response.json()
-                            identity = res_data.get("name", "Unknown")
-                            confidence = res_data.get("confidence", 0.0)
+                threading.Thread(
+                    target=self.network_worker,
+                    args=(frame.copy(),),
+                    daemon=True,
+                ).start()
 
-                            if identity != "Unknown":
-                                self.identity_text = f"USER MATCH // {identity.upper()} ({int(confidence * 100)}%)"
-                                if res_data.get("logged_now"):
-                                    self.log_to_ui(f"PASS // Verified: {identity}")
-                                if self.last_spoken_user != identity:
-                                    self.trigger_voice_feedback(f"Welcome, {identity}.")
-                                    self.last_spoken_user = identity
-                            else:
-                                self.identity_text = "IDENTITY // PROFILE UNRESOLVED"
-                                self.last_spoken_user = None
-                    except Exception:
-                        self.identity_text = "NET // GATEWAY SERVER DROPPED"
-                        self.net_status_badge.configure(text="● OFFLINE", text_color="#5F5DE7")
-                    finally:
-                        self.is_processing = False
+            self.status_banner.configure(
+                text=self.identity_text,
+                text_color=self.identity_color,
+            )
 
-                threading.Thread(target=async_sender, args=(frame_snapshot,), daemon=True).start()
-
-            frame_resized = cv2.resize(frame, (710, 520))
+            frame_resized = cv2.resize(frame, (710, 480))
             cv2_img = cv2.cvtColor(frame_resized, cv2.COLOR_BGR2RGB)
             pil_img = Image.fromarray(cv2_img)
-            tk_img = ImageTk.PhotoImage(image=pil_img)
+            ctk_img = ctk.CTkImage(light_image=pil_img, dark_image=pil_img, size=(710, 480))
 
-            self.video_label.configure(image=tk_img)
-            self.video_label._image = tk_img
+            self.video_label.configure(image=ctk_img)
+            self.video_label._image = ctk_img
 
         self.after(33, self.update_frame)
 
